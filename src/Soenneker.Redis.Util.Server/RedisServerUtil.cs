@@ -39,25 +39,8 @@ public sealed class RedisServerUtil : IRedisServerUtil
     public async ValueTask<Dictionary<string, T>?> GetKeyValuesByPrefix<T>(string redisKeyPrefix,
         CancellationToken cancellationToken = default) where T : class
     {
-        List<string>? keys = await GetKeyStringsByPrefixList(redisKeyPrefix, cancellationToken).NoSync();
-
-        if (keys is null)
-            return null;
-
-        if (keys.Count == 0)
-            return new Dictionary<string, T>(0);
-
-        var dictionary = new Dictionary<string, T>(keys.Count);
-
-        foreach (string redisKeyStr in keys)
-        {
-            T? result = await _redisUtil.Get<T>(redisKeyStr, cancellationToken).NoSync();
-
-            if (result is not null)
-                dictionary[redisKeyStr] = result;
-        }
-
-        return dictionary;
+        return await ReadByPrefix(redisKeyPrefix, 0,
+            static (redis, key, _, token) => redis.Get<T>(key, token), cancellationToken).NoSync();
     }
 
     public async ValueTask<Dictionary<string, T>?> GetKeyValuesByPrefix<T>(string redisKeyPrefix,
@@ -65,49 +48,15 @@ public sealed class RedisServerUtil : IRedisServerUtil
     {
         ArgumentNullException.ThrowIfNull(typeInfo);
 
-        List<string>? keys = await GetKeyStringsByPrefixList(redisKeyPrefix, cancellationToken).NoSync();
-
-        if (keys is null)
-            return null;
-
-        if (keys.Count == 0)
-            return new Dictionary<string, T>(0);
-
-        var dictionary = new Dictionary<string, T>(keys.Count);
-
-        foreach (string redisKeyStr in keys)
-        {
-            T? result = await _redisUtil.Get(redisKeyStr, typeInfo, cancellationToken).NoSync();
-
-            if (result is not null)
-                dictionary[redisKeyStr] = result;
-        }
-
-        return dictionary;
+        return await ReadByPrefix(redisKeyPrefix, typeInfo,
+            static (redis, key, state, token) => redis.Get(key, state, token), cancellationToken).NoSync();
     }
 
     public async ValueTask<Dictionary<string, string>?> GetKeyValuesByPrefixWithoutDeserialization(
         string redisKeyPrefix, CancellationToken cancellationToken = default)
     {
-        List<string>? keys = await GetKeyStringsByPrefixList(redisKeyPrefix, cancellationToken).NoSync();
-
-        if (keys is null)
-            return null;
-
-        if (keys.Count == 0)
-            return new Dictionary<string, string>(0);
-
-        var dictionary = new Dictionary<string, string>(keys.Count);
-
-        foreach (string redisKeyStr in keys)
-        {
-            string? result = await _redisUtil.GetString(redisKeyStr, cancellationToken).NoSync();
-
-            if (result is not null)
-                dictionary[redisKeyStr] = result;
-        }
-
-        return dictionary;
+        return await ReadByPrefix(redisKeyPrefix, 0,
+            static (redis, key, _, token) => redis.GetString(key, token), cancellationToken).NoSync();
     }
 
     [RequiresUnreferencedCode("Reflection-based JSON deserialization requires preserved payload types. Use the overload accepting JsonTypeInfo<T> instead.")]
@@ -115,25 +64,8 @@ public sealed class RedisServerUtil : IRedisServerUtil
     public async ValueTask<Dictionary<string, T>?> GetKeyValueHashesByPrefix<T>(string redisKeyPrefix, string field,
         CancellationToken cancellationToken = default) where T : class
     {
-        List<string>? keys = await GetKeyStringsByPrefixList(redisKeyPrefix, cancellationToken).NoSync();
-
-        if (keys is null)
-            return null;
-
-        if (keys.Count == 0)
-            return new Dictionary<string, T>(0);
-
-        var dictionary = new Dictionary<string, T>(keys.Count);
-
-        foreach (string redisKeyStr in keys)
-        {
-            T? result = await _redisUtil.GetHash<T>(redisKeyStr, field, cancellationToken).NoSync();
-
-            if (result is not null)
-                dictionary[redisKeyStr] = result;
-        }
-
-        return dictionary;
+        return await ReadByPrefix(redisKeyPrefix, field,
+            static (redis, key, state, token) => redis.GetHash<T>(key, state, token), cancellationToken).NoSync();
     }
 
     public async ValueTask<Dictionary<string, T>?> GetKeyValueHashesByPrefix<T>(string redisKeyPrefix, string field,
@@ -141,25 +73,8 @@ public sealed class RedisServerUtil : IRedisServerUtil
     {
         ArgumentNullException.ThrowIfNull(typeInfo);
 
-        List<string>? keys = await GetKeyStringsByPrefixList(redisKeyPrefix, cancellationToken).NoSync();
-
-        if (keys is null)
-            return null;
-
-        if (keys.Count == 0)
-            return new Dictionary<string, T>(0);
-
-        var dictionary = new Dictionary<string, T>(keys.Count);
-
-        foreach (string redisKeyStr in keys)
-        {
-            T? result = await _redisUtil.GetHash(redisKeyStr, field, typeInfo, cancellationToken).NoSync();
-
-            if (result is not null)
-                dictionary[redisKeyStr] = result;
-        }
-
-        return dictionary;
+        return await ReadByPrefix(redisKeyPrefix, (field, typeInfo),
+            static (redis, key, state, token) => redis.GetHash(key, state.field, state.typeInfo, token), cancellationToken).NoSync();
     }
 
     [RequiresUnreferencedCode("Reflection-based JSON deserialization requires preserved payload types. Use the overload accepting JsonTypeInfo<T> instead.")]
@@ -284,7 +199,8 @@ public sealed class RedisServerUtil : IRedisServerUtil
         if (keys is null || keys.Count == 0)
             return;
 
-        Log.RemovingKeys(_logger, EnsureWildcard(redisPrefixKey));
+        string pattern = EnsureWildcard(redisPrefixKey);
+        Log.RemovingKeys(_logger, pattern);
 
         foreach (string keyStr in keys)
         {
@@ -294,7 +210,7 @@ public sealed class RedisServerUtil : IRedisServerUtil
             }
             catch (Exception e)
             {
-                Log.RemoveError(_logger, EnsureWildcard(redisPrefixKey), e);
+                Log.RemoveError(_logger, pattern, e);
             }
         }
     }
@@ -324,6 +240,66 @@ public sealed class RedisServerUtil : IRedisServerUtil
             return prefixOrPattern;
 
         return prefixOrPattern + '*';
+    }
+
+    private async ValueTask<Dictionary<string, T>?> ReadByPrefix<T, TState>(string prefix, TState state,
+        Func<IRedisUtil, string, TState, CancellationToken, ValueTask<T?>> read, CancellationToken cancellationToken) where T : class
+    {
+        List<string>? keys = await GetKeyStringsByPrefixList(prefix, cancellationToken).NoSync();
+        if (keys is null)
+            return null;
+
+        var values = new Dictionary<string, T>(keys.Count);
+        if (keys.Count == 0)
+            return values;
+
+        // Pipeline independent requests, but consume in scan order so duplicate keys keep the last non-null result.
+        const int batchSize = 32;
+        ValueTask<T?>[] pending = ArrayPool<ValueTask<T?>>.Shared.Rent(Math.Min(batchSize, keys.Count));
+        int started = 0;
+        int consumed = 0;
+        try
+        {
+            for (int offset = 0; offset < keys.Count;)
+            {
+                int count = Math.Min(batchSize, keys.Count - offset);
+                started = consumed = 0;
+                for (; started < count; started++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    pending[started] = read(_redisUtil, keys[offset + started], state, cancellationToken);
+                }
+
+                while (consumed < started)
+                {
+                    int index = consumed++;
+                    T? value = await pending[index].NoSync();
+                    if (value is not null)
+                        values[keys[offset + index]] = value;
+                }
+
+                offset += count;
+            }
+
+            return values;
+        }
+        finally
+        {
+            // Consume each outstanding ValueTask once, preserving the original failure.
+            while (consumed < started)
+            {
+                try
+                {
+                    await pending[consumed++].NoSync();
+                }
+                catch (Exception)
+                {
+                    // A previous read or cancellation has already failed the batch.
+                }
+            }
+
+            ArrayPool<ValueTask<T?>>.Shared.Return(pending, clearArray: true);
+        }
     }
 
     private async ValueTask<List<string>?> GetKeyStringsByPrefixList(string redisKeyPrefix,
