@@ -70,7 +70,10 @@ public class RedisServerUtilTests : HostedUnitTest
     }
 
     [Test]
-    public async ValueTask RemoveByScan_should_filter_and_delete_in_batches(CancellationToken cancellationToken)
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(500)]
+    public async ValueTask RemoveByScan_should_filter_and_delete_in_batches(int batchSize, CancellationToken cancellationToken)
     {
         string prefix = $"redis-server-util-test:{Guid.NewGuid():N}:";
         RedisKey removedOne = $"{prefix}remove:1";
@@ -81,11 +84,14 @@ public class RedisServerUtilTests : HostedUnitTest
 
         try
         {
+            (await _redisServerUtil.RemoveByScan(prefix, static _ => true, cancellationToken: cancellationToken)).Should().Be(0);
+            await database.StringSetAsync(removedOne, "single");
+            (await _redisServerUtil.RemoveByScan(prefix, static _ => true, cancellationToken: cancellationToken)).Should().Be(1);
             await database.StringSetAsync(removedOne, "one");
             await database.StringSetAsync(removedTwo, "two");
             await database.StringSetAsync(retained, "retained");
 
-            long removed = await _redisServerUtil.RemoveByScan(prefix, key => key != retained, 1, cancellationToken);
+            long removed = await _redisServerUtil.RemoveByScan(prefix, key => key != retained, batchSize, cancellationToken);
 
             removed.Should().Be(2);
             (await database.KeyExistsAsync(removedOne)).Should().BeFalse();

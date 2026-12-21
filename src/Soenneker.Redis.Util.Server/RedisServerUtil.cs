@@ -132,7 +132,7 @@ public sealed class RedisServerUtil : IRedisServerUtil
         IDatabase database = connection.GetDatabase();
         RedisValue pattern = string.IsNullOrEmpty(redisKeyPrefix) ? default : EnsureWildcard(redisKeyPrefix);
         long removed = 0;
-        var keys = new RedisKey[batchSize];
+        RedisKey[]? keys = null;
 
         foreach (System.Net.EndPoint endpoint in connection.GetEndPoints())
         {
@@ -141,12 +141,29 @@ public sealed class RedisServerUtil : IRedisServerUtil
                 continue;
 
             var keyCount = 0;
+            RedisKey first = default;
             await foreach (RedisKey key in server.KeysAsync(database.Database, pattern, pageSize: batchSize)
                                                  .WithCancellation(cancellationToken).ConfigureAwait(false))
             {
                 if (!shouldRemove(key))
                     continue;
 
+                if (keyCount == 0)
+                {
+                    if (batchSize == 1)
+                    {
+                        if (await database.KeyDeleteAsync(key).WaitAsync(cancellationToken).NoSync())
+                            removed++;
+                        continue;
+                    }
+
+                    first = key;
+                    keyCount = 1;
+                    continue;
+                }
+
+                keys ??= new RedisKey[batchSize];
+                if (keyCount == 1) keys[0] = first;
                 keys[keyCount++] = key;
                 if (keyCount < batchSize)
                     continue;
@@ -156,8 +173,16 @@ public sealed class RedisServerUtil : IRedisServerUtil
                 keyCount = 0;
             }
 
-            removed += await DeleteBatch(database, keys, keyCount, server.ServerType == ServerType.Cluster,
-                cancellationToken).NoSync();
+            if (keyCount == 1)
+            {
+                if (await database.KeyDeleteAsync(first).WaitAsync(cancellationToken).NoSync())
+                    removed++;
+            }
+            else if (keyCount > 1)
+            {
+                removed += await DeleteBatch(database, keys!, keyCount, server.ServerType == ServerType.Cluster,
+                    cancellationToken).NoSync();
+            }
         }
 
         return removed;
@@ -312,20 +337,17 @@ public sealed class RedisServerUtil : IRedisServerUtil
         if (result is null)
             return null;
 
-        var list = new List<string>(64);
+        List<string>? list = null;
 
         await foreach (RedisKey item in result.ConfigureAwait(false).WithCancellation(cancellationToken))
-            list.Add(item.ToString());
+            (list ??= new List<string>(64)).Add(item.ToString());
 
-        return list;
+        return list ?? [];
     }
 
     private static async ValueTask<long> DeleteBatch(IDatabase database, RedisKey[] keys, int keyCount,
         bool isCluster, CancellationToken cancellationToken)
     {
-        if (keyCount == 0)
-            return 0;
-
         if (!isCluster)
         {
             if (keyCount == keys.Length)
