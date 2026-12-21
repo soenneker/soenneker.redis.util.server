@@ -36,45 +36,47 @@ public sealed class RedisServerUtil : IRedisServerUtil
 
     [RequiresUnreferencedCode("Reflection-based JSON deserialization requires preserved payload types. Use the overload accepting JsonTypeInfo<T> instead.")]
     [RequiresDynamicCode("Reflection-based JSON deserialization may require runtime code generation. Use the overload accepting JsonTypeInfo<T> instead.")]
-    public async ValueTask<Dictionary<string, T>?> GetKeyValuesByPrefix<T>(string redisKeyPrefix,
+    public ValueTask<Dictionary<string, T>?> GetKeyValuesByPrefix<T>(string redisKeyPrefix,
         CancellationToken cancellationToken = default) where T : class
     {
-        return await ReadByPrefix(redisKeyPrefix, 0,
-            static (redis, key, _, token) => redis.Get<T>(key, token), cancellationToken).NoSync();
+        return ReadByPrefix(redisKeyPrefix, 0,
+            static (redis, key, _, token) => redis.Get<T>(key, token), cancellationToken);
     }
 
-    public async ValueTask<Dictionary<string, T>?> GetKeyValuesByPrefix<T>(string redisKeyPrefix,
+    public ValueTask<Dictionary<string, T>?> GetKeyValuesByPrefix<T>(string redisKeyPrefix,
         JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken = default) where T : class
     {
-        ArgumentNullException.ThrowIfNull(typeInfo);
+        if (typeInfo is null)
+            return ValueTask.FromException<Dictionary<string, T>?>(new ArgumentNullException(nameof(typeInfo)));
 
-        return await ReadByPrefix(redisKeyPrefix, typeInfo,
-            static (redis, key, state, token) => redis.Get(key, state, token), cancellationToken).NoSync();
+        return ReadByPrefix(redisKeyPrefix, typeInfo,
+            static (redis, key, state, token) => redis.Get(key, state, token), cancellationToken);
     }
 
-    public async ValueTask<Dictionary<string, string>?> GetKeyValuesByPrefixWithoutDeserialization(
+    public ValueTask<Dictionary<string, string>?> GetKeyValuesByPrefixWithoutDeserialization(
         string redisKeyPrefix, CancellationToken cancellationToken = default)
     {
-        return await ReadByPrefix(redisKeyPrefix, 0,
-            static (redis, key, _, token) => redis.GetString(key, token), cancellationToken).NoSync();
+        return ReadByPrefix(redisKeyPrefix, 0,
+            static (redis, key, _, token) => redis.GetString(key, token), cancellationToken);
     }
 
     [RequiresUnreferencedCode("Reflection-based JSON deserialization requires preserved payload types. Use the overload accepting JsonTypeInfo<T> instead.")]
     [RequiresDynamicCode("Reflection-based JSON deserialization may require runtime code generation. Use the overload accepting JsonTypeInfo<T> instead.")]
-    public async ValueTask<Dictionary<string, T>?> GetKeyValueHashesByPrefix<T>(string redisKeyPrefix, string field,
+    public ValueTask<Dictionary<string, T>?> GetKeyValueHashesByPrefix<T>(string redisKeyPrefix, string field,
         CancellationToken cancellationToken = default) where T : class
     {
-        return await ReadByPrefix(redisKeyPrefix, field,
-            static (redis, key, state, token) => redis.GetHash<T>(key, state, token), cancellationToken).NoSync();
+        return ReadByPrefix(redisKeyPrefix, field,
+            static (redis, key, state, token) => redis.GetHash<T>(key, state, token), cancellationToken);
     }
 
-    public async ValueTask<Dictionary<string, T>?> GetKeyValueHashesByPrefix<T>(string redisKeyPrefix, string field,
+    public ValueTask<Dictionary<string, T>?> GetKeyValueHashesByPrefix<T>(string redisKeyPrefix, string field,
         JsonTypeInfo<T> typeInfo, CancellationToken cancellationToken = default) where T : class
     {
-        ArgumentNullException.ThrowIfNull(typeInfo);
+        if (typeInfo is null)
+            return ValueTask.FromException<Dictionary<string, T>?>(new ArgumentNullException(nameof(typeInfo)));
 
-        return await ReadByPrefix(redisKeyPrefix, (field, typeInfo),
-            static (redis, key, state, token) => redis.GetHash(key, state.field, state.typeInfo, token), cancellationToken).NoSync();
+        return ReadByPrefix(redisKeyPrefix, (field, typeInfo),
+            static (redis, key, state, token) => redis.GetHash(key, state.field, state.typeInfo, token), cancellationToken);
     }
 
     [RequiresUnreferencedCode("Reflection-based JSON deserialization requires preserved payload types. Use the overload accepting JsonTypeInfo<T> instead.")]
